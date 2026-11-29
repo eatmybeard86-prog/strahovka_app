@@ -159,6 +159,7 @@ tr.archived td { color: var(--muted); }
   #me-role { display: none; }
   #me-name { display: none; }
   #me-btn::after { content: "Пароль"; }
+  #me-btn.no-pw { display: none; }
   .theme-select { max-width: 150px; }
   .toolbar label { width: calc(50% - 5px); }
   .toolbar label.grow { width: 100%; }
@@ -168,6 +169,7 @@ tr.archived td { color: var(--muted); }
 /* Користувач у шапці */
 .me { display: flex; align-items: center; gap: 8px; }
 .me .link { color: var(--text); }
+.me .link.no-pw { cursor: default; text-decoration: none; }
 .badge { font-size: .75rem; padding: 2px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
 .small { font-size: .88rem; }
 .stack { display: flex; flex-direction: column; gap: 12px; }

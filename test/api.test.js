@@ -281,6 +281,33 @@ test('зміна власного пароля', async () => {
   assert.equal((await fresh('POST', '/api/login', { login: 'editor1', password: 'new-pass-123' })).status, 200);
 });
 
+test('адміністратор може заборонити користувачу змінювати свій пароль', async () => {
+  // Створений без прапорця — може змінювати (як і всі старі користувачі).
+  assert.equal((await editor('GET', '/api/session')).data.user.canChangePassword, true);
+  assert.equal((await admin('GET', '/api/session')).data.user.canChangePassword, true);
+  // Новий користувач із забороною.
+  assert.equal((await admin('POST', '/api/users', { login: 'locked1', name: 'Водій', role: 'viewer', password: 'locked-pass', canChangePassword: false })).status, 201);
+  const locked = client();
+  assert.equal((await locked('POST', '/api/login', { login: 'locked1', password: 'locked-pass' })).status, 200);
+  assert.equal((await locked('GET', '/api/session')).data.user.canChangePassword, false);
+  assert.equal((await locked('POST', '/api/me/password', { current: 'locked-pass', password: 'other-pass-1' })).status, 403);
+  const users = Object.fromEntries((await admin('GET', '/api/users')).data.map((u) => [u.login, u]));
+  assert.equal(users.locked1.canChangePassword, false);
+  assert.equal(users.editor1.canChangePassword, true);
+  // Адміністратор сам може задати такому користувачу новий пароль.
+  assert.equal((await admin('PUT', `/api/users/${users.locked1.id}`, { password: 'admin-set-pass' })).status, 200);
+  assert.equal((await locked('POST', '/api/login', { login: 'locked1', password: 'admin-set-pass' })).status, 200);
+  // Не-адмін не може зняти заборону; адміністратор може.
+  assert.equal((await locked('PUT', `/api/users/${users.locked1.id}`, { canChangePassword: true })).status, 403);
+  assert.equal((await admin('PUT', `/api/users/${users.locked1.id}`, { canChangePassword: true })).status, 200);
+  assert.equal((await locked('POST', '/api/me/password', { current: 'admin-set-pass', password: 'other-pass-1' })).status, 200);
+  // Заборона для наявного користувача.
+  assert.equal((await admin('PUT', `/api/users/${users.editor1.id}`, { canChangePassword: false })).status, 200);
+  assert.equal((await editor('POST', '/api/me/password', { current: 'new-pass-123', password: 'x-pass-1234' })).status, 403);
+  assert.equal((await admin('PUT', `/api/users/${users.editor1.id}`, { canChangePassword: true })).status, 200);
+  assert.ok((await admin('GET', '/api/audit')).data.some((r) => r.details.includes('заборонено змінювати пароль')));
+});
+
 test('вихід завершує сесію', async () => {
   const r = await editor('POST', '/api/logout', {});
   assert.match(r.headers.get('set-cookie'), /Max-Age=0/);

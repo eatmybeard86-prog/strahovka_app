@@ -27,6 +27,7 @@ const SQLITE_SCHEMA = `
     password_hash TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     personal_access INTEGER NOT NULL DEFAULT 0,
+    can_change_password INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE TABLE IF NOT EXISTS accounts (
@@ -134,6 +135,7 @@ const PG_SCHEMA = `
     password_hash TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     personal_access INTEGER NOT NULL DEFAULT 0,
+    can_change_password INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT ${PG_NOW}
   );
   CREATE TABLE IF NOT EXISTS accounts (
@@ -240,6 +242,8 @@ function openSqlite(dataDir, memory = false) {
   // Доступ до розділу «Особисте» (адміністратор має його завжди, іншим вмикає адміністратор).
   const ucols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   if (!ucols.includes('personal_access')) db.exec('ALTER TABLE users ADD COLUMN personal_access INTEGER NOT NULL DEFAULT 0');
+  // Чи може користувач сам змінити свій пароль (вирішує адміністратор; старим користувачам дозволено).
+  if (!ucols.includes('can_change_password')) db.exec('ALTER TABLE users ADD COLUMN can_change_password INTEGER NOT NULL DEFAULT 1');
   // Хто витратив кошти (для витрат; додано пізніше).
   if (!cols.includes('spent_by')) db.exec("ALTER TABLE transactions ADD COLUMN spent_by TEXT NOT NULL DEFAULT ''");
 
@@ -272,6 +276,8 @@ async function openPostgres(url) {
   await pool.query('ALTER TABLE transactions ADD COLUMN IF NOT EXISTS account_id INTEGER REFERENCES accounts(id)');
   // Доступ до розділу «Особисте» (адміністратор має його завжди, іншим вмикає адміністратор).
   await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_access INTEGER NOT NULL DEFAULT 0');
+  // Чи може користувач сам змінити свій пароль (вирішує адміністратор; старим користувачам дозволено).
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS can_change_password INTEGER NOT NULL DEFAULT 1');
   // Хто витратив кошти (для витрат; додано пізніше).
   await pool.query("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS spent_by TEXT NOT NULL DEFAULT ''");
   return {
