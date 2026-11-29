@@ -106,6 +106,7 @@ async function showApp(session) {
   $('#me-role').textContent = roles[me.role];
   $$('[data-admin]').forEach((n) => { n.hidden = !isAdmin(); });
   $$('[data-personal]').forEach((n) => { n.hidden = !me.personal; });
+  updateMeBtn();
   $('#tx-form').hidden = !canEdit();
   $$('[data-editor]').forEach((n) => { n.hidden = !canEdit(); });
   $$('[data-accounts]').forEach((n) => { n.hidden = !seesAccounts(); });
@@ -139,7 +140,14 @@ $('#logout').addEventListener('click', async () => {
 
 // ---------- Зміна власного пароля ----------
 const pwDialog = $('#pw-dialog');
-$('#me-btn').addEventListener('click', () => { $('#pw-form').reset(); $('#pw-error').textContent = ''; pwDialog.showModal(); });
+// Якщо адміністратор заборонив змінювати пароль, кнопка в шапці лише показує ім'я.
+function updateMeBtn() {
+  $('#me-btn').classList.toggle('no-pw', !me.canChangePassword);
+  $('#me-btn').title = me.canChangePassword ? 'Змінити пароль' : '';
+}
+$('#me-btn').addEventListener('click', () => {
+  if (!me.canChangePassword) return;
+  $('#pw-form').reset(); $('#pw-error').textContent = ''; pwDialog.showModal(); });
 $('#pw-cancel').addEventListener('click', () => pwDialog.close());
 $('#pw-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -840,6 +848,8 @@ function updateUserCatsVisibility() {
   $('#user-cats').hidden = userForm.role.value !== 'editor';
   // Адміністратор бачить «Особисте» завжди, тож галочка потрібна лише іншим ролям.
   $('#user-personal').hidden = userForm.role.value === 'admin';
+  // Адміністратор завжди може змінити свій пароль.
+  $('#user-canpw').hidden = userForm.role.value === 'admin';
 }
 userForm.role.addEventListener('change', updateUserCatsVisibility);
 
@@ -865,6 +875,7 @@ function editUser(u) {
   userForm.name.value = u.name;
   userForm.role.value = u.role;
   userForm.personal.checked = u.personal;
+  userForm.canChangePassword.checked = u.canChangePassword;
   userForm.password.value = '';
   userForm.password.required = false;
   $('#user-pw-label').textContent = 'Новий пароль (залиште порожнім, щоб не змінювати)';
@@ -884,6 +895,7 @@ userForm.addEventListener('submit', async (e) => {
     name: userForm.name.value,
     role: userForm.role.value,
     personal: userForm.personal.checked,
+    canChangePassword: userForm.canChangePassword.checked,
     categories: $$('#user-cats-list input:checked').map((i) => Number(i.value)),
   };
   if (userForm.password.value) body.password = userForm.password.value;
@@ -917,6 +929,15 @@ async function togglePersonal(u) {
   } catch (err) { $('#user-error').textContent = err.message; }
 }
 
+async function toggleCanPw(u) {
+  const q = u.canChangePassword ? `Заборонити ${u.name} змінювати свій пароль?` : `Дозволити ${u.name} змінювати свій пароль?`;
+  if (!confirm(q)) return;
+  try {
+    await api('/api/users/' + u.id, { method: 'PUT', body: { canChangePassword: !u.canChangePassword } });
+    await loadUsers();
+  } catch (err) { $('#user-error').textContent = err.message; }
+}
+
 async function loadUsers() {
   if (!isAdmin()) return;
   if (!editingUserId) resetUserForm();
@@ -932,6 +953,10 @@ async function loadUsers() {
       class: 'link', title: u.personal ? 'Закрити доступ' : 'Надати доступ',
       onclick: () => togglePersonal(u),
     }, u.personal ? 'дозволено' : 'закрито')),
+    el('td', {}, u.role === 'admin' ? 'завжди' : el('button', {
+      class: 'link', title: u.canChangePassword ? 'Заборонити змінювати пароль' : 'Дозволити змінювати пароль',
+      onclick: () => toggleCanPw(u),
+    }, u.canChangePassword ? 'може змінювати' : 'заборонено')),
     el('td', {}, u.active ? 'Активний' : 'Вимкнений'),
     el('td', { class: 'row-actions' },
       el('button', { class: 'link', onclick: () => editUser(u) }, 'Змінити'),
@@ -976,6 +1001,7 @@ async function refreshMe() {
   me = s.user;
   $('#me-name').textContent = me.name;
   $('#me-role').textContent = roles[me.role];
+  updateMeBtn();
   if (!isAdmin()) await showApp(s);
 }
 

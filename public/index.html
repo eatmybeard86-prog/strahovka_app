@@ -327,6 +327,7 @@
             <label><span id="user-pw-label">Пароль (щонайменше 8 символів)</span> <input type="password" name="password" autocomplete="new-password" minlength="8"></label>
           </div>
           <label id="user-personal" class="check"><input type="checkbox" name="personal"> Доступ до розділу «Особисте» (особисті борги та витрати)</label>
+          <label id="user-canpw" class="check"><input type="checkbox" name="canChangePassword" checked> Може сам змінювати свій пароль</label>
           <fieldset id="user-cats" class="cat-picker">
             <legend>Категорії, з якими може працювати редактор <span class="muted">(нічого не вибрано = усі)</span></legend>
             <div id="user-cats-list" class="checks"></div>
@@ -339,7 +340,7 @@
         </form>
         <div class="card table-wrap">
           <table class="data">
-            <thead><tr><th>Ім'я, посада</th><th>Логін</th><th>Роль</th><th>Доступ до категорій</th><th>«Особисте»</th><th>Стан</th><th></th></tr></thead>
+            <thead><tr><th>Ім'я, посада</th><th>Логін</th><th>Роль</th><th>Доступ до категорій</th><th>«Особисте»</th><th>Свій пароль</th><th>Стан</th><th></th></tr></thead>
             <tbody id="user-body"></tbody>
           </table>
         </div>

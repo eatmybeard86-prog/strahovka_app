@@ -178,12 +178,13 @@ async function currentSession(req) {
   if (!token) return null;
   const hash = tokenHash(token);
   const u = await realDb.get(`
-    SELECT u.id, u.login, u.name, u.role, u.personal_access, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+    SELECT u.id, u.login, u.name, u.role, u.personal_access, u.can_change_password, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.active = 1`, [hash, Date.now()]);
   if (u) {
     await touchSession('sessions', hash, u.expires_at);
-    const { personal_access: pa, expires_at: _e, ...rest } = u;
-    const user = { ...rest, personal: u.role === 'admin' || Boolean(pa), categories: await allowedCategories(u) };
+    const { personal_access: pa, can_change_password: cp, expires_at: _e, ...rest } = u;
+    const user = { ...rest, personal: u.role === 'admin' || Boolean(pa),
+      canChangePassword: u.role === 'admin' || Boolean(cp), categories: await allowedCategories(u) };
     return { user, db: realDb, decoy: false };
   }
   const sos = await realDb.get('SELECT login, expires_at FROM sos_sessions WHERE token_hash = $1 AND expires_at > $2',
@@ -192,7 +193,7 @@ async function currentSession(req) {
   await touchSession('sos_sessions', hash, sos.expires_at);
   const d = await decoyDatabase();
   const du = await decoyUser(d, sos.login);
-  return du ? { user: { ...du, personal: true, categories: null }, db: d, decoy: true } : null;
+  return du ? { user: { ...du, personal: true, canChangePassword: true, categories: null }, db: d, decoy: true } : null;
 }
 function getCookie(req, name) {
   const header = req.headers.cookie || '';
@@ -476,11 +477,12 @@ async function activeAdmins(exceptId = 0) {
   return (await db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id != $1", [exceptId])).n;
 }
 async function listUsers() {
-  const users = await db.all('SELECT id, login, name, role, active, personal_access, created_at FROM users ORDER BY active DESC, name');
+  const users = await db.all('SELECT id, login, name, role, active, personal_access, can_change_password, created_at FROM users ORDER BY active DESC, name');
   const links = await db.all('SELECT user_id, category_id FROM user_categories');
-  return users.map(({ personal_access: pa, ...u }) => ({
+  return users.map(({ personal_access: pa, can_change_password: cp, ...u }) => ({
     ...u,
     personal: u.role === 'admin' || Boolean(pa),
+    canChangePassword: u.role === 'admin' || Boolean(cp),
     categories: u.role === 'editor' ? links.filter((l) => l.user_id === u.id).map((l) => l.category_id) : [],
   }));
 }
@@ -587,6 +589,7 @@ async function authedApi(req, res, url, user) {
   if (p === '/api/session' && m === 'GET') return send(res, 200, { user, roles: ROLES, idleMinutes: IDLE_MINUTES });
 
   if (p === '/api/me/password' && m === 'POST') {
+    if (!user.canChangePassword) throw new HttpError(403, 'Адміністратор заборонив вам змінювати пароль. Зверніться до адміністратора.');
     const body = await readJson(req);
     const row = await db.get('SELECT password_hash FROM users WHERE id = $1', [user.id]);
     if (!verifyPassword(body.current ?? '', row.password_hash)) throw new HttpError(400, 'Поточний пароль невірний');
@@ -934,11 +937,13 @@ async function authedApi(req, res, url, user) {
     if (!ROLES[body.role]) throw new HttpError(400, 'Оберіть роль');
     validatePassword(body.password);
     if (await db.get('SELECT 1 AS x FROM users WHERE login = $1', [login])) throw new HttpError(409, 'Такий логін уже зайнятий');
-    const r = await db.get(`INSERT INTO users (login, name, role, password_hash, personal_access)
-      VALUES ($1, $2, $3, $4, $5) RETURNING id`, [login, name, body.role, hashPassword(body.password), body.personal ? 1 : 0]);
+    const canPw = body.canChangePassword === undefined ? 1 : (body.canChangePassword ? 1 : 0);
+    const r = await db.get(`INSERT INTO users (login, name, role, password_hash, personal_access, can_change_password)
+      VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [login, name, body.role, hashPassword(body.password), body.personal ? 1 : 0, canPw]);
     if (body.role === 'editor') await setUserCategories(r.id, body.categories);
     const pers = body.role !== 'admin' && body.personal ? ', доступ до «Особисте»' : '';
-    await audit(user, 'Новий користувач', `${name} (${login}), роль: ${ROLES[body.role]}${pers}`);
+    const pw = body.role !== 'admin' && !canPw ? ', без права змінювати пароль' : '';
+    await audit(user, 'Новий користувач', `${name} (${login}), роль: ${ROLES[body.role]}${pers}${pw}`);
     return send(res, 201, { id: r.id });
   }
   mm = p.match(/^\/api\/users\/(\d+)$/);
@@ -954,12 +959,13 @@ async function authedApi(req, res, url, user) {
     if (!ROLES[role]) throw new HttpError(400, 'Оберіть роль');
     const active = body.active === undefined ? target.active : (body.active ? 1 : 0);
     const personal = body.personal === undefined ? target.personal_access : (body.personal ? 1 : 0);
+    const canPw = body.canChangePassword === undefined ? target.can_change_password : (body.canChangePassword ? 1 : 0);
     if (body.password) { validatePassword(body.password); await rejectSosPassword(body.password); }
     if (target.role === 'admin' && target.active && (role !== 'admin' || !active) && (await activeAdmins(id)) === 0) {
       throw new HttpError(409, 'Має залишитися хоча б один активний адміністратор');
     }
-    await db.run('UPDATE users SET name = $1, role = $2, active = $3, personal_access = $4 WHERE id = $5',
-      [name, role, active, personal, id]);
+    await db.run('UPDATE users SET name = $1, role = $2, active = $3, personal_access = $4, can_change_password = $5 WHERE id = $6',
+      [name, role, active, personal, canPw, id]);
     if (role === 'editor' && body.categories !== undefined) await setUserCategories(id, body.categories);
     if (role !== 'editor') await setUserCategories(id, []);
     const changes = [];
@@ -968,6 +974,9 @@ async function authedApi(req, res, url, user) {
     if (active !== target.active) changes.push(active ? 'увімкнено' : 'вимкнено');
     if (personal !== target.personal_access && role !== 'admin') {
       changes.push(personal ? 'доступ до «Особисте» надано' : 'доступ до «Особисте» закрито');
+    }
+    if (canPw !== target.can_change_password && role !== 'admin') {
+      changes.push(canPw ? 'дозволено змінювати пароль' : 'заборонено змінювати пароль');
     }
     if (body.password) {
       await db.run('UPDATE users SET password_hash = $1 WHERE id = $2', [hashPassword(body.password), id]);
