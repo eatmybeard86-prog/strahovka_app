@@ -223,3 +223,5 @@ button.receipt-link { white-space: nowrap; }
 .receipt-view img { display: block; width: 100%; height: auto; cursor: zoom-in; }
 .receipt-view .frame.zoomed img { width: auto; max-width: none; cursor: zoom-out; }
 .receipt-view .frame.zoomed { max-height: 75vh; }
+/* Переміщення між рахунками в списку операцій */
+.transfer-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); font-size: .85rem; white-space: nowrap; }

@@ -122,7 +122,7 @@ async function showApp(session) {
   resetPexpForm();
   knownPeople = new Set();
   await Promise.all([loadCategories(), seesAccounts() ? loadAccounts() : null]);
-  await Promise.all([loadSummary(), loadTransactions(), loadTransfers()]);
+  await Promise.all([loadSummary(), loadTransactions()]);
 }
 $('#login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -554,13 +554,22 @@ function personCell(t) {
     t.counterparty ? el('div', { class: 'muted small' }, `кому: ${t.counterparty}`) : '');
 }
 async function loadTransactions() {
-  const rows = await api('/api/transactions?' + filterQuery());
+  const onlyTransfers = $('#f-type').value === 'transfer';
+  const [rows, transfers] = await Promise.all([
+    onlyTransfers ? [] : api('/api/transactions?' + filterQuery()),
+    transfersWanted() ? fetchTransfers() : [],
+  ]);
   let inc = 0; let exp = 0;
   for (const t of rows) { if (t.type === 'income') inc += t.amount; else exp += t.amount; }
-  $('#tx-totals').textContent = rows.length
-    ? `Знайдено ${rows.length}. Надходження: ${money(inc)} · Витрати: ${money(exp)} · Різниця: ${money(inc - exp)}`
-    : 'Операцій не знайдено.';
-  $('#tx-body').replaceChildren(...rows.map((t) => el('tr', {},
+  const parts = [];
+  if (!onlyTransfers) parts.push(`Надходження: ${money(inc)} · Витрати: ${money(exp)} · Різниця: ${money(inc - exp)}`);
+  if (transfers.length) parts.push(`Переміщень між рахунками: ${transfers.length} на ${money(transfers.reduce((a, t) => a + t.amount, 0))} (не входять у надходження й витрати)`);
+  const count = rows.length + transfers.length;
+  $('#tx-totals').textContent = count ? `Знайдено ${count}. ${parts.join(' · ')}` : 'Операцій не знайдено.';
+  // Операції й переміщення разом, від нових до старих.
+  const items = [...rows.map((t) => ({ t, tr: false })), ...transfers.map((t) => ({ t, tr: true }))]
+    .sort((a, b) => b.t.date.localeCompare(a.t.date) || b.t.created_at.localeCompare(a.t.created_at));
+  $('#tx-body').replaceChildren(...items.map(({ t, tr }) => (tr ? transferRow(t) : el('tr', {},
     el('td', { class: 'nowrap' }, dateFmt(t.date)),
     el('td', {}, t.category),
     seesAccounts() ? el('td', { class: t.account ? '' : 'muted' }, t.account ? `${t.account} · ${KINDS[t.account_kind].toLowerCase()}` : 'не вказано') : '',
@@ -575,11 +584,10 @@ async function loadTransactions() {
       el('button', { class: 'link', onclick: () => editTx(t) }, 'Змінити'),
       el('button', { class: 'link danger', onclick: () => deleteTx(t) }, 'Видалити'),
     ] : []),
-  )));
+  ))));
 }
 let searchTimer;
 ['#f-from', '#f-to', '#f-type', '#f-cat', '#f-acc'].forEach((s) => $(s).addEventListener('change', loadTransactions));
-['#f-from', '#f-to', '#f-acc'].forEach((s) => $(s).addEventListener('change', loadTransfers));
 $('#f-q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadTransactions, 300); });
 $('#export').addEventListener('click', () => { window.location.href = '/api/export.csv?' + filterQuery(); });
 
@@ -628,7 +636,7 @@ async function deleteTransfer(t) {
   if (!confirm(`Видалити переміщення ${money(t.amount)} від ${dateFmt(t.date)} («${t.from_account}» → «${t.to_account}»)?`)) return;
   try { await api('/api/transfers/' + t.id, { method: 'DELETE' }); } catch (err) { alert(err.message); return; }
   if (editingTransferId === t.id) closeTransferForm();
-  await Promise.all([loadTransfers(), loadAccounts()]);
+  await Promise.all([loadTransactions(), loadAccounts()]);
 }
 trForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -641,34 +649,40 @@ trForm.addEventListener('submit', async (e) => {
     if (editingTransferId) await api('/api/transfers/' + editingTransferId, { method: 'PUT', body });
     else await api('/api/transfers', { method: 'POST', body });
     closeTransferForm();
-    await Promise.all([loadTransfers(), loadAccounts()]);
+    await Promise.all([loadTransactions(), loadAccounts()]);
   } catch (err) { $('#tr-error').textContent = err.message; }
   finally { btn.disabled = false; }
 });
 // Глядач бачить лише форму коштів (готівка / безготівка), без назв рахунків і приміток.
 const trSide = (name, kind) => (seesAccounts() ? `${name} · ${KINDS[kind].toLowerCase()}` : KINDS[kind]);
-async function loadTransfers() {
+// Переміщення показуються в загальному списку операцій (за датою), а не окремо.
+// Фільтр за категорією чи пошук їх приховує (у переміщення немає категорії й опису).
+function transfersWanted() {
+  const type = $('#f-type').value;
+  return (!type || type === 'transfer') && !$('#f-cat').value && !$('#f-q').value.trim() && $('#f-acc').value !== 'none';
+}
+function fetchTransfers() {
   const p = new URLSearchParams();
   if ($('#f-from').value) p.set('from', $('#f-from').value);
   if ($('#f-to').value) p.set('to', $('#f-to').value);
   if (seesAccounts() && /^\d+$/.test($('#f-acc').value)) p.set('account_id', $('#f-acc').value);
-  const rows = await api('/api/transfers?' + p);
-  const total = rows.reduce((a, t) => a + t.amount, 0);
-  $('#tr-totals').textContent = rows.length
-    ? `Знайдено ${rows.length} на ${money(total)}. Переміщення не входять у надходження й витрати і не змінюють загальний залишок роти.`
-    : 'Переміщень не знайдено.';
-  $('#tr-body').replaceChildren(...rows.map((t) => el('tr', {},
+  return api('/api/transfers?' + p);
+}
+function transferRow(t) {
+  return el('tr', { class: 'transfer-row' },
     el('td', { class: 'nowrap' }, dateFmt(t.date)),
-    el('td', {}, trSide(t.from_account, t.from_kind)),
-    el('td', {}, '→ ', trSide(t.to_account, t.to_kind)),
-    seesAccounts() ? el('td', { class: 'desc' }, t.note) : '',
+    el('td', {}, el('span', { class: 'transfer-badge' }, '⇄ Переміщення')),
+    seesAccounts() ? el('td', {}, trSide(t.from_account, t.from_kind), el('div', {}, '→ ', trSide(t.to_account, t.to_kind))) : '',
+    el('td', { class: 'muted small' }, 'не надходження і не витрата'),
+    seesAccounts() ? el('td', { class: 'desc' }, t.note)
+      : el('td', {}, `${KINDS[t.from_kind]} → ${KINDS[t.to_kind]}`),
     el('td', { class: 'num nowrap strong' }, '⇄ ' + money(t.amount)),
     authorCell(t),
     el('td', { class: 'row-actions' }, canTransfer() ? [
       el('button', { class: 'link', onclick: () => editTransfer(t) }, 'Змінити'),
       el('button', { class: 'link danger', onclick: () => deleteTransfer(t) }, 'Видалити'),
     ] : []),
-  )));
+  );
 }
 
 // ---------- Особисте: борги та витрати (окремо від коштів роти) ----------

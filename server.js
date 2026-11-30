@@ -332,6 +332,8 @@ function txFilters(q, limited = false) {
   if (isDate(q.get('from'))) add('t.date >= ?', q.get('from'));
   if (isDate(q.get('to'))) add('t.date <= ?', q.get('to'));
   if (['income', 'expense'].includes(q.get('type'))) add('t.type = ?', q.get('type'));
+  // «Лише переміщення»: це не операції, тож у списку операцій і CSV нічого немає.
+  if (q.get('type') === 'transfer') where.push('1 = 0');
   if (toId(q.get('category_id'))) add('t.category_id = ?', toId(q.get('category_id')));
   if (!limited && q.get('account_id') === 'none') where.push('t.account_id IS NULL');
   else if (!limited && toId(q.get('account_id'))) add('t.account_id = ?', toId(q.get('account_id')));
