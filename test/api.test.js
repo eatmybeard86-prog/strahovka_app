@@ -482,3 +482,110 @@ test('фото чеків: додати, переглянути, права, SOS
   assert.equal((await a('DELETE', `/api/transactions/${exp}`)).status, 200);
   assert.equal(Number((await getDb().get('SELECT COUNT(*) AS n FROM receipts')).n), 0);
 });
+
+test('переміщення між рахунками: не змінює загальний залишок, права, глядач, SOS-приманка', async () => {
+  const adm = client();
+  assert.equal((await adm('POST', '/api/login', { login: 'admin', password: 'admin-pass-123' })).status, 200);
+  const cat = (await adm('POST', '/api/categories', { name: 'Переміщення-тест' })).data.id;
+  const nal = (await adm('POST', '/api/accounts', { name: 'Каса старшини (тест)', kind: 'cash' })).data.id;
+  const bez = (await adm('POST', '/api/accounts', { name: 'Рахунок у банку (тест)', kind: 'cashless' })).data.id;
+  assert.equal((await adm('POST', '/api/transactions', { account_id: bez, date: '2026-11-10', type: 'income', amount: '10000', category_id: cat })).status, 201);
+
+  const before = (await adm('GET', '/api/summary?from=2026-11-01&to=2026-11-30')).data;
+  const beforeAll = (await adm('GET', '/api/summary')).data;
+  const txBefore = (await adm('GET', '/api/transactions')).data.length;
+
+  // Перевірки введення.
+  const ok = { date: '2026-11-12', amount: '3 000,50', from_account_id: bez, to_account_id: nal, note: 'зняли в банкоматі' };
+  assert.equal((await adm('POST', '/api/transfers', { ...ok, to_account_id: bez })).status, 400);
+  assert.equal((await adm('POST', '/api/transfers', { ...ok, amount: '0' })).status, 400);
+  assert.equal((await adm('POST', '/api/transfers', { ...ok, from_account_id: 999999 })).status, 400);
+  assert.equal((await adm('POST', '/api/transfers', { ...ok, date: '2026-02-30x' })).status, 400);
+  const id = (await adm('POST', '/api/transfers', ok)).data.id;
+  assert.ok(id);
+
+  // Загальний залишок, надходження, витрати й категорії — без змін; змінюються лише рахунки.
+  const after = (await adm('GET', '/api/summary?from=2026-11-01&to=2026-11-30')).data;
+  assert.deepEqual(after.total, before.total);
+  assert.deepEqual(after.categories, before.categories);
+  assert.deepEqual((await adm('GET', '/api/summary')).data.total, beforeAll.total);
+  assert.equal((await adm('GET', '/api/transactions')).data.length, txBefore);
+  const accOf = (s, accId) => s.accounts.find((a) => a.id === accId);
+  assert.equal(accOf(after, bez).transfer_out, 300050);
+  assert.equal(accOf(after, bez).closing, accOf(before, bez).closing - 300050);
+  assert.equal(accOf(after, nal).transfer_in, 300050);
+  assert.equal(accOf(after, nal).closing, accOf(before, nal).closing + 300050);
+  assert.equal(after.byKind.cash.closing, before.byKind.cash.closing + 300050);
+  assert.equal(after.byKind.cashless.closing, before.byKind.cashless.closing - 300050);
+  assert.equal(after.byKind.cash.closing + after.byKind.cashless.closing + after.byKind.none.closing, after.total.closing);
+  // Переміщення до початку періоду входить у залишок на початок.
+  const dec = (await adm('GET', '/api/summary?from=2026-12-01&to=2026-12-31')).data;
+  assert.equal(accOf(dec, nal).opening, accOf(after, nal).closing);
+  assert.equal(accOf(dec, nal).transfer_in, 0);
+
+  // Список і журнал.
+  const list = (await adm('GET', `/api/transfers?account_id=${nal}`)).data;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].from_account, 'Рахунок у банку (тест)');
+  assert.equal(list[0].to_kind, 'cash');
+  assert.equal(list[0].note, 'зняли в банкоматі');
+  assert.equal((await adm('GET', '/api/transfers?from=2026-12-01')).data.length, 0);
+  const log = (await adm('GET', '/api/audit')).data;
+  assert.ok(log.some((r) => r.action === 'Переміщення коштів'
+    && r.details.includes('з «Рахунок у банку (тест)» (безготівка) → на «Каса старшини (тест)» (готівка)')));
+
+  // Рахунок із переміщеннями не видалити.
+  const spare = (await adm('POST', '/api/accounts', { name: 'Запасна каса (тест)', kind: 'cash' })).data.id;
+  const sid = (await adm('POST', '/api/transfers', { ...ok, amount: '1', to_account_id: spare })).data.id;
+  assert.equal((await adm('GET', '/api/accounts')).data.find((a) => a.id === spare).tx_count, 1);
+  assert.equal((await adm('DELETE', `/api/accounts/${spare}`)).status, 409);
+  // Архівний рахунок не можна обрати в новому переміщенні, але старе з ним можна змінити.
+  assert.equal((await adm('PUT', `/api/accounts/${spare}`, { archived: true })).status, 200);
+  assert.equal((await adm('POST', '/api/transfers', { ...ok, to_account_id: spare })).status, 400);
+  assert.equal((await adm('PUT', `/api/transfers/${sid}`, { ...ok, amount: '2', to_account_id: spare })).status, 200);
+  assert.equal((await adm('DELETE', `/api/transfers/${sid}`)).status, 200);
+  assert.equal((await adm('DELETE', `/api/accounts/${spare}`)).status, 200);
+  assert.ok((await adm('GET', '/api/audit')).data.some((r) => r.action === 'Видалення переміщення коштів'));
+
+  // Редагування: зворотний напрям.
+  assert.equal((await adm('PUT', `/api/transfers/${id}`, { ...ok, from_account_id: nal, to_account_id: bez })).status, 200);
+  const rev = (await adm('GET', '/api/summary?from=2026-11-01&to=2026-11-30')).data;
+  assert.equal(accOf(rev, nal).closing, accOf(before, nal).closing - 300050);
+  assert.deepEqual(rev.total, before.total);
+  assert.equal((await adm('PUT', `/api/transfers/${id}`, ok)).status, 200);
+
+  // Права: редактор з доступом до всіх категорій — може; обмежений редактор і глядач — ні.
+  assert.equal((await adm('POST', '/api/users', { login: 'editor7', name: 'Бухгалтер', role: 'editor', password: 'editor7-pass' })).status, 201);
+  assert.equal((await adm('POST', '/api/users', { login: 'viewer7', name: 'Глядач 2', role: 'viewer', password: 'viewer7-pass' })).status, 201);
+  const ed2 = client(); const ed1 = client(); const v2 = client();
+  assert.equal((await ed2('POST', '/api/login', { login: 'editor7', password: 'editor7-pass' })).status, 200);
+  assert.equal((await ed1('POST', '/api/login', { login: 'editor1', password: 'new-pass-123' })).status, 200);
+  assert.equal((await v2('POST', '/api/login', { login: 'viewer7', password: 'viewer7-pass' })).status, 200);
+  const edId = (await ed2('POST', '/api/transfers', { ...ok, amount: '5' })).data.id;
+  assert.ok(edId);
+  assert.equal((await ed2('DELETE', `/api/transfers/${edId}`)).status, 200);
+  assert.equal((await ed1('POST', '/api/transfers', ok)).status, 403);
+  assert.equal((await ed1('DELETE', `/api/transfers/${id}`)).status, 403);
+  assert.equal((await v2('POST', '/api/transfers', ok)).status, 403);
+  assert.equal((await v2('PUT', `/api/transfers/${id}`, ok)).status, 403);
+  // Глядач бачить лише готівка / безготівка, без назв рахунків і приміток.
+  const vl = (await v2('GET', '/api/transfers')).data;
+  assert.ok(vl.length >= 1);
+  assert.ok(vl.every((t) => !('from_account' in t) && !('to_account' in t) && !('note' in t) && !('from_account_id' in t)));
+  assert.ok(vl.some((t) => t.from_kind === 'cashless' && t.to_kind === 'cash'));
+  const vs = (await v2('GET', '/api/summary?from=2026-11-01&to=2026-11-30')).data;
+  assert.equal(vs.accounts, undefined);
+  assert.equal(vs.byKind.cash.closing, after.byKind.cash.closing);
+
+  // SOS-приманка: справжніх переміщень там немає, а зміни звідти не торкаються справжніх.
+  assert.equal((await adm('PUT', '/api/sos', { password: 'sos-pass-777', current: 'admin-pass-123' })).status, 200);
+  const intruder = client();
+  assert.equal((await intruder('POST', '/api/login', { login: 'admin', password: 'sos-pass-777' })).status, 200);
+  assert.deepEqual((await intruder('GET', '/api/transfers')).data, []);
+  const fakeAccs = (await intruder('GET', '/api/accounts')).data;
+  assert.ok(fakeAccs.every((a) => a.tx_count >= 0 && !/тест/.test(a.name)));
+  const realList = (await adm('GET', '/api/transfers')).data;
+  assert.equal((await intruder('POST', '/api/transfers', { ...ok, from_account_id: fakeAccs[0].id, to_account_id: fakeAccs[1].id })).status, 201);
+  assert.deepEqual((await adm('GET', '/api/transfers')).data, realList);
+  assert.equal((await adm('DELETE', '/api/sos', { current: 'admin-pass-123' })).status, 200);
+});

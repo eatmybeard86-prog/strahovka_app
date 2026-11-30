@@ -1,5 +1,6 @@
 'use strict';
 // settings — налаштування (зокрема хеш SOS-пароля), sos_sessions — сесії входу з SOS-паролем.
+// transfers — переміщення коштів між рахунками роти (не є ні надходженням, ні витратою).
 // receipts — стиснені фото чеків до витрат (зберігаються в самій базі, щоб пережити перезапуск сервера).
 // Особисті борги (debts) і особисті витрати (personal_expenses) — окремі таблиці,
 // вони не впливають на загальний баланс роти. Міграція лише додає нові таблиці (CREATE IF NOT EXISTS).
@@ -116,6 +117,19 @@ const SQLITE_SCHEMA = `
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_receipts_tx ON receipts(transaction_id);
+  CREATE TABLE IF NOT EXISTS transfers (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    from_account_id INTEGER NOT NULL REFERENCES accounts(id),
+    to_account_id INTEGER NOT NULL REFERENCES accounts(id),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    note TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    updated_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_transfers_date ON transfers(date);
 `;
 
 // Час зберігається як текст «YYYY-MM-DD HH:MM:SS» в UTC в обох базах.
@@ -226,6 +240,19 @@ const PG_SCHEMA = `
     created_at TEXT NOT NULL DEFAULT ${PG_NOW}
   );
   CREATE INDEX IF NOT EXISTS idx_receipts_tx ON receipts(transaction_id);
+  CREATE TABLE IF NOT EXISTS transfers (
+    id SERIAL PRIMARY KEY,
+    date TEXT NOT NULL,
+    from_account_id INTEGER NOT NULL REFERENCES accounts(id),
+    to_account_id INTEGER NOT NULL REFERENCES accounts(id),
+    amount BIGINT NOT NULL CHECK (amount > 0),
+    note TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    updated_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT ${PG_NOW},
+    updated_at TEXT NOT NULL DEFAULT ${PG_NOW}
+  );
+  CREATE INDEX IF NOT EXISTS idx_transfers_date ON transfers(date);
 `;
 
 function openSqlite(dataDir, memory = false) {

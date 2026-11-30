@@ -111,7 +111,7 @@
           <table class="data">
             <thead><tr>
               <th>Рахунок</th><th>Форма</th><th class="num">Залишок на початок</th><th class="num">Надійшло</th>
-              <th class="num">Витрачено</th><th class="num">Залишок на кінець</th>
+              <th class="num">Витрачено</th><th class="num" title="Переміщення між рахунками: прийшло з інших рахунків мінус пішло на інші">Переміщення</th><th class="num">Залишок на кінець</th>
             </tr></thead>
             <tbody id="acc-sum-body"></tbody>
             <tfoot id="acc-sum-foot"></tfoot>
@@ -151,6 +151,26 @@
           <p id="tx-error" class="error" role="alert"></p>
         </form>
 
+        <div class="actions transfer-open" id="tr-open-row" hidden>
+          <button type="button" class="ghost" id="tr-open">⇄ Переміщення між рахунками</button>
+        </div>
+        <form id="tr-form" class="card tx-form" hidden>
+          <h2 id="tr-form-title">Переміщення між рахунками</h2>
+          <p class="muted small">Кошти лише змінюють місце, напр. зняли готівку з картки або поклали готівку на рахунок. Це не надходження і не витрата: загальний залишок роти та залишки категорій не змінюються.</p>
+          <div class="grid">
+            <label>Дата <input type="date" name="date" required></label>
+            <label>Сума, грн <input type="text" name="amount" inputmode="decimal" placeholder="0,00" required></label>
+            <label>З рахунку (звідки) <select name="from_account_id" required></select></label>
+            <label>На рахунок (куди) <select name="to_account_id" required></select></label>
+          </div>
+          <label>Примітка <input type="text" name="note" maxlength="1000" placeholder="напр. зняття в банкоматі, хто передав"></label>
+          <div class="actions">
+            <button type="submit" class="primary" id="tr-submit">Перемістити</button>
+            <button type="button" class="ghost" id="tr-cancel">Скасувати</button>
+          </div>
+          <p id="tr-error" class="error" role="alert"></p>
+        </form>
+
         <div class="toolbar">
           <label>З <input type="date" id="f-from"></label>
           <label>По <input type="date" id="f-to"></label>
@@ -174,6 +194,17 @@
               <th class="num">Сума</th><th>Вніс</th><th></th>
             </tr></thead>
             <tbody id="tx-body"></tbody>
+          </table>
+        </div>
+
+        <h2 class="section-title">Переміщення між рахунками</h2>
+        <p class="muted" id="tr-totals"></p>
+        <div class="card table-wrap">
+          <table class="data">
+            <thead><tr>
+              <th>Дата</th><th>Звідки</th><th>Куди</th><th data-accounts>Примітка</th><th class="num">Сума</th><th>Вніс</th><th></th>
+            </tr></thead>
+            <tbody id="tr-body"></tbody>
           </table>
         </div>
       </section>
@@ -307,7 +338,7 @@
             <tbody id="acc-body"></tbody>
           </table>
         </div>
-        <p class="muted">У кожній операції вказується, на який рахунок надійшли кошти або з якого їх витрачено. Тоді у звіті видно, скільки грошей і де саме лежить. Рахунок з операціями не можна видалити, але можна архівувати.</p>
+        <p class="muted">У кожній операції вказується, на який рахунок надійшли кошти або з якого їх витрачено. Тоді у звіті видно, скільки грошей і де саме лежить. Якщо кошти перейшли з одного рахунку на інший (напр. з готівки на картку), внесіть це як переміщення у вкладці «Операції». Рахунок з операціями чи переміщеннями не можна видалити, але можна архівувати.</p>
       </section>
 
       <!-- Користувачі -->
