@@ -370,6 +370,59 @@ async function txLabel(t) {
     + (acc ? `, ${income ? 'на' : 'з'} «${acc}»` : '')
     + (t.description ? `, ${t.description}` : '');
 }
+// ---------- Переміщення між рахунками ----------
+// Кошти лише змінюють місце (напр. з готівки на картку): загальний залишок роти, надходження,
+// витрати й залишки категорій не змінюються; змінюються лише залишки двох рахунків.
+// Вносять адміністратор і редактор без обмеження категорій (бо переміщення не має категорії).
+function requireTransferRights(user) {
+  requireRole(user, 'admin', 'editor');
+  if (user.categories) throw new HttpError(403, 'Переміщувати кошти між рахунками може адміністратор або редактор з доступом до всіх категорій');
+}
+async function validateTransfer(body, old = null) {
+  if (!isDate(body.date)) throw new HttpError(400, 'Вкажіть коректну дату');
+  const amount = parseAmount(body.amount);
+  if (amount === null) throw new HttpError(400, 'Вкажіть суму більше нуля (до 2 знаків після коми)');
+  const fromId = toId(body.from_account_id);
+  const toAccId = toId(body.to_account_id);
+  // Архівний рахунок можна лишити лише в тому переміщенні, де він уже був.
+  const usable = async (id, was) => {
+    const a = id ? await db.get('SELECT id, archived FROM accounts WHERE id = $1', [id]) : null;
+    return a && (!a.archived || id === was);
+  };
+  if (!(await usable(fromId, old?.from_account_id))) throw new HttpError(400, 'Оберіть, з якого рахунку переміщено кошти');
+  if (!(await usable(toAccId, old?.to_account_id))) throw new HttpError(400, 'Оберіть, на який рахунок переміщено кошти');
+  if (fromId === toAccId) throw new HttpError(400, 'Рахунки «звідки» і «куди» мають бути різними');
+  return { date: body.date, amount, from_account_id: fromId, to_account_id: toAccId, note: cleanText(body.note, 1000) };
+}
+async function transferLabel(t) {
+  const acc = async (id) => {
+    const a = await db.get('SELECT name, kind FROM accounts WHERE id = $1', [id]);
+    return a ? `«${a.name}» (${ACCOUNT_KINDS[a.kind].toLowerCase()})` : '?';
+  };
+  return `${hrn(t.amount)}, ${t.date}, з ${await acc(t.from_account_id)} → на ${await acc(t.to_account_id)}`
+    + (t.note ? `, ${t.note}` : '');
+}
+function listTransfers(q) {
+  const where = []; const params = [];
+  const add = (cond, v) => { params.push(v); where.push(cond.replace(/\?/g, '$' + params.length)); };
+  if (isDate(q.get('from'))) add('t.date >= ?', q.get('from'));
+  if (isDate(q.get('to'))) add('t.date <= ?', q.get('to'));
+  if (toId(q.get('account_id'))) add('(t.from_account_id = ? OR t.to_account_id = ?)', toId(q.get('account_id')));
+  return db.all(`
+    SELECT t.id, t.date, t.amount, t.note, t.from_account_id, t.to_account_id,
+           fa.name AS from_account, fa.kind AS from_kind, ta.name AS to_account, ta.kind AS to_kind,
+           t.created_at, t.updated_at, cu.name AS created_by_name, uu.name AS updated_by_name
+    FROM transfers t
+    JOIN accounts fa ON fa.id = t.from_account_id
+    JOIN accounts ta ON ta.id = t.to_account_id
+    LEFT JOIN users cu ON cu.id = t.created_by
+    LEFT JOIN users uu ON uu.id = t.updated_by
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY t.date DESC, t.id DESC LIMIT 5000`, params);
+}
+// Глядач бачить лише дату, суму, звідки й куди за формою (готівка / безготівка) — без назв рахунків і приміток.
+const transfersForViewer = (rows) => rows.map(({ id, date, amount, from_kind, to_kind, created_at, updated_at, created_by_name, updated_by_name }) =>
+  ({ id, date, amount, from_kind, to_kind, created_at, updated_at, created_by_name, updated_by_name }));
+
 function csvCell(v) {
   const s = String(v ?? '');
   return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -513,21 +566,47 @@ async function summary(from, to) {
       const income = d ? d.income : 0;
       const expense = d ? d.expense : 0;
       return { ...c, opening, income, expense, closing: opening + income - expense };
-    }).filter((r) => !r.archived || r.opening || r.income || r.expense);
+    });
   };
+  const visible = (r) => !r.archived || r.opening || r.income || r.expense || r.transfer_in || r.transfer_out || r.closing;
   const totalOf = (rows) => rows.reduce((a, r) => ({
-    opening: a.opening + r.opening, income: a.income + r.income,
-    expense: a.expense + r.expense, closing: a.closing + r.closing,
-  }), { opening: 0, income: 0, expense: 0, closing: 0 });
+    opening: a.opening + r.opening, income: a.income + r.income, expense: a.expense + r.expense,
+    transfer_in: a.transfer_in + (r.transfer_in || 0), transfer_out: a.transfer_out + (r.transfer_out || 0),
+    closing: a.closing + r.closing,
+  }), { opening: 0, income: 0, expense: 0, transfer_in: 0, transfer_out: 0, closing: 0 });
 
-  const categories = await rowsFor('category_id', cats);
+  // Переміщення між рахунками: по рахунку «надійшло сюди» і «пішло звідси»; на категорії й разом не впливають.
+  const movesBy = async (where, prm) => {
+    const rows = await db.all(`
+      SELECT account_id AS k, COALESCE(SUM(t_in), 0) AS t_in, COALESCE(SUM(t_out), 0) AS t_out FROM (
+        SELECT to_account_id AS account_id, amount AS t_in, 0 AS t_out FROM transfers ${where}
+        UNION ALL
+        SELECT from_account_id AS account_id, 0 AS t_in, amount AS t_out FROM transfers ${where}
+      ) m GROUP BY account_id`, prm);
+    return new Map(rows.map((r) => [r.k, r]));
+  };
+  const movesBefore = from ? await movesBy('WHERE date < $1', [from]) : new Map();
+  const movesDuring = await movesBy(duringWhere, params);
+  const withMoves = (rows) => rows.map((r) => {
+    const b = movesBefore.get(r.id); const d = movesDuring.get(r.id);
+    const opening = r.opening + (b ? b.t_in - b.t_out : 0);
+    const transferIn = d ? d.t_in : 0;
+    const transferOut = d ? d.t_out : 0;
+    return { ...r, opening, transfer_in: transferIn, transfer_out: transferOut,
+      closing: opening + r.income - r.expense + transferIn - transferOut };
+  });
+
+  const categories = (await rowsFor('category_id', cats)).filter(visible);
   // Операції без рахунку (внесені до появи рахунків) показуємо окремим рядком.
-  const accounts = (await rowsFor('account_id', [...accs, { id: null, name: 'Рахунок не вказано', kind: null, archived: 1 }]));
+  const accounts = withMoves(await rowsFor('account_id', [...accs, { id: null, name: 'Рахунок не вказано', kind: null, archived: 1 }]))
+    .filter(visible);
   const byKind = {};
   for (const kind of [...Object.keys(ACCOUNT_KINDS), 'none']) {
     byKind[kind] = totalOf(accounts.filter((a) => (a.kind || 'none') === kind));
   }
-  return { from, to, categories, total: totalOf(categories), accounts, byKind, kinds: ACCOUNT_KINDS };
+  // Разом по роті переміщення не змінюють нічого: скільки пішло з одних рахунків, стільки прийшло на інші.
+  const { transfer_in: _i, transfer_out: _o, ...total } = totalOf(categories);
+  return { from, to, categories, total, accounts, byKind, kinds: ACCOUNT_KINDS };
 }
 
 // ---------- API ----------
@@ -674,9 +753,10 @@ async function authedApi(req, res, url, user) {
   if (p === '/api/accounts' && m === 'GET') {
     requireRole(user, 'admin', 'editor');
     return send(res, 200, await db.all(`
-      SELECT a.id, a.name, a.kind, a.archived, COUNT(t.id) AS tx_count
-      FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id
-      GROUP BY a.id, a.name, a.kind, a.archived ORDER BY a.archived, a.name`));
+      SELECT a.id, a.name, a.kind, a.archived,
+        (SELECT COUNT(*) FROM transactions t WHERE t.account_id = a.id)
+        + (SELECT COUNT(*) FROM transfers m WHERE m.from_account_id = a.id OR m.to_account_id = a.id) AS tx_count
+      FROM accounts a ORDER BY a.archived, a.name`));
   }
   if (p === '/api/accounts' && m === 'POST') {
     requireRole(user, 'admin');
@@ -712,8 +792,9 @@ async function authedApi(req, res, url, user) {
       return send(res, 200, { ok: true });
     }
     if (m === 'DELETE') {
-      const used = (await db.get('SELECT COUNT(*) AS n FROM transactions WHERE account_id = $1', [id])).n;
-      if (used) throw new HttpError(409, 'На рахунку є операції. Його можна лише архівувати.');
+      const used = (await db.get('SELECT COUNT(*) AS n FROM transactions WHERE account_id = $1', [id])).n
+        + (await db.get('SELECT COUNT(*) AS n FROM transfers WHERE from_account_id = $1 OR to_account_id = $1', [id])).n;
+      if (used) throw new HttpError(409, 'На рахунку є операції або переміщення. Його можна лише архівувати.');
       await db.run('DELETE FROM accounts WHERE id = $1', [id]);
       await audit(user, 'Рахунок видалено', acc.name);
       return send(res, 200, { ok: true });
@@ -797,6 +878,41 @@ async function authedApi(req, res, url, user) {
     if (m === 'DELETE') {
       await db.run('DELETE FROM transactions WHERE id = $1', [id]);
       await audit(user, 'Видалення операції', await txLabel(old));
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  // Переміщення між рахунками: переглядають усі (глядач — лише готівка / безготівка), вносять — див. requireTransferRights.
+  if (p === '/api/transfers' && m === 'GET') {
+    const rows = await listTransfers(seesAccounts(user) ? url.searchParams : new URLSearchParams(
+      [...url.searchParams].filter(([k]) => k !== 'account_id')));
+    return send(res, 200, seesAccounts(user) ? rows : transfersForViewer(rows));
+  }
+  if (p === '/api/transfers' && m === 'POST') {
+    requireTransferRights(user);
+    const t = await validateTransfer(await readJson(req));
+    const now = nowText();
+    const r = await db.get(`INSERT INTO transfers (date, from_account_id, to_account_id, amount, note, created_by, updated_by, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $7) RETURNING id`, [t.date, t.from_account_id, t.to_account_id, t.amount, t.note, user.id, now]);
+    await audit(user, 'Переміщення коштів', await transferLabel(t));
+    return send(res, 201, { id: r.id });
+  }
+  mm = p.match(/^\/api\/transfers\/(\d+)$/);
+  if (mm) {
+    requireTransferRights(user);
+    const id = toId(mm[1]);
+    const old = await db.get('SELECT * FROM transfers WHERE id = $1', [id]);
+    if (!old) throw new HttpError(404, 'Переміщення не знайдено');
+    if (m === 'PUT') {
+      const t = await validateTransfer(await readJson(req), old);
+      await db.run(`UPDATE transfers SET date = $1, from_account_id = $2, to_account_id = $3, amount = $4, note = $5,
+        updated_by = $6, updated_at = $7 WHERE id = $8`, [t.date, t.from_account_id, t.to_account_id, t.amount, t.note, user.id, nowText(), id]);
+      await audit(user, 'Зміна переміщення коштів', `було: ${await transferLabel(old)}; стало: ${await transferLabel(t)}`);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'DELETE') {
+      await db.run('DELETE FROM transfers WHERE id = $1', [id]);
+      await audit(user, 'Видалення переміщення коштів', await transferLabel(old));
       return send(res, 200, { ok: true });
     }
   }
